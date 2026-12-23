@@ -78,9 +78,14 @@ function h53(s) {
   b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
   return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
 }
-async function audioURL(text) {
+const busy = new Map();
+function audioURL(text) {
   const h = h53(text.trim());
-  if (mem.has(h)) return mem.get(h);
+  if (mem.has(h)) return Promise.resolve(mem.get(h));
+  if (!busy.has(h)) busy.set(h, fetchAudio(h).finally(() => busy.delete(h)));
+  return busy.get(h);
+}
+async function fetchAudio(h) {
   const p = `audio/${h.slice(0, 2)}/${h}.mp3`;
   let C = null, r = null;
   try { C = await caches.open(`hk-audio-${T.id}`); r = await C.match(p); } catch (e) {}
@@ -153,9 +158,9 @@ function hop(m, c = 'hop') { if (!m) return; m.classList.remove('hop', 'sad'); v
 
 const COLORS = Object.values(T.mascots).map(m => m.color).concat('#ffffff');
 let fxId = 0;
-function fx(ok, mid, text, ms = ok ? 1300 : 1600) {
+function fx(ok, mid, text, ms = ok ? 1300 : 1600, free) {
   const F = $('#fx'), my = ++fxId;
-  F.className = 'on ' + (ok ? 'win' : 'rain');
+  F.className = `on ${ok ? 'win' : 'rain'}${free ? '' : ' tap'}`;
   F.innerHTML = `<canvas></canvas>${ok ? '' : '<i class="cloud" style="left:4%"></i><i class="cloud" style="left:36%;top:5%"></i><i class="cloud" style="right:4%;top:11%"></i>'}${masc(mid, 'who')}<div class="badge">${text || (ok ? '答對了' : '再想想')}</div>`;
   hop($('.masc', F), ok ? 'hop' : 'sad');
   const c = $('canvas', F), g = c.getContext('2d'), q = Math.min(2, devicePixelRatio || 1), W = c.width = innerWidth * q, H = c.height = innerHeight * q, t0 = performance.now();
@@ -178,7 +183,8 @@ function fx(ok, mid, text, ms = ok ? 1300 : 1600) {
     }
     requestAnimationFrame(step);
   })(t0);
-  return wait(ms).then(() => { if (my === fxId) { fxId++; F.className = ''; F.innerHTML = ''; } });
+  const skip = new Promise(r => { F.onclick = () => { if (performance.now() - t0 > 300) r(); }; });
+  return Promise.race([wait(ms), skip]).then(() => { if (my === fxId) { fxId++; F.className = ''; F.innerHTML = ''; } });
 }
 let toastT; function toast(s) { const t = $('#toast'); t.textContent = s; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2600); }
 
@@ -287,15 +293,16 @@ function cardView(box, mod, m, o, entry, opt) {
     const P = $('.pane', card);
     $$('.sub button', card).forEach((b, i) => b.onclick = () => { $$('.sub button', card).forEach((x, k) => x.setAttribute('aria-selected', k === i)); P.onclick = null; pane(mod, m, o, i, P); });
     pane(mod, m, o, 0, P);
-    if (auto) play(opt.say ? opt.say(o) : mainSay(mod, o));
+    if (auto) play(say);
   };
   if (entry[1] >= 0) return reveal(false);
+  const say = opt.say ? opt.say(o) : mainSay(mod, o);
   const q = opt.quiz ? opt.quiz(o) : quizOf(mod, m, o, opt.rev, opt.seed);
   card.innerHTML = `<div class="quiz"><div class="ask">${q.ask}</div><div class="big ${q.cls}">${q.big}</div><div class="opts ${q.two ? 'two' : ''}">${q.opts.map(x => `<button class="opt${mod === 'sound' ? ' pn' : ''}">${esc(x)}</button>`).join('')}</div></div>`;
   $$('.opt', card).forEach((b, i) => b.onclick = async () => {
     const ok = q.opts[i] === q.right; $('.opts', card).classList.add('done');
     b.classList.add(ok ? 'r' : 'w'); if (!ok) $$('.opt', card)[q.opts.indexOf(q.right)].classList.add('r');
-    entry[1] = ok ? 1 : 0; opt.answer(ok);
+    entry[1] = ok ? 1 : 0; opt.answer(ok); audioURL(say).catch(() => {});
     await wait(ok ? 160 : 520); if (!card.isConnected) return;
     await fx(ok, opt.mid); if (card.isConnected) reveal(true);
   });
@@ -315,7 +322,7 @@ function swipe(node, go) {
 
 function pad(host, text, say, compact) {
   const ch = [...text.replace(/[^가-힣ㄱ-ㅣ]/g, '')], ink = ch.map(() => []); let cur = 0, ghost = true;
-  const w = el(`<div class="pad">${ch.length > 1 ? `<div class="cells">${ch.map((c, i) => `<button data-i="${i + 1}">${c}</button>`).join('')}</div>` : ''}<div class="cv"><canvas aria-label="手寫區"></canvas></div><div class="row"><button class="btn sm" data-a="g">隱藏描紅</button><button class="btn sm" data-a="c">清空重寫</button><button class="btn sm" data-a="s">${IC.spk}聽讀音</button></div></div>`);
+  const w = el(`<div class="pad">${ch.length > 1 ? `<div class="cells">${ch.map((c, i) => `<button data-i="${i + 1}">${c}</button>`).join('')}</div>` : ''}<div class="cv"><canvas aria-label="手寫區"></canvas></div><div class="row"><button class="btn sm" data-a="g">隱藏描紅</button><button class="btn sm" data-a="c">清空重寫</button>${compact ? '' : `<button class="btn sm" data-a="s">${IC.spk}聽讀音</button>`}</div></div>`);
   host.append(w); const cv = $('canvas', w), g = cv.getContext('2d'); let n = 0, q = 1;
   const paint = () => {
     g.setTransform(q, 0, 0, q, 0, 0); g.clearRect(0, 0, n, n);
@@ -327,18 +334,20 @@ function pad(host, text, say, compact) {
     const c = $('.cells', w); if (c) c.classList.toggle('hide', !ghost);
   };
   const size = () => { const r = $('.cv', w).getBoundingClientRect(); n = Math.floor(Math.max(90, Math.min(r.width, r.height) - 4)); q = Math.min(3, devicePixelRatio || 1); cv.width = cv.height = n * q; cv.style.width = cv.style.height = n + 'px'; paint(); };
-  requestAnimationFrame(size); D.fonts.load('40px Trace', text).then(() => cv.isConnected && paint()).catch(() => {});
+  if (window.ResizeObserver) new ResizeObserver(() => cv.isConnected && size()).observe($('.cv', w)); else requestAnimationFrame(size);
+  D.fonts.load('40px Trace', text).then(() => cv.isConnected && paint()).catch(() => {});
   let on = null; const pt = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
   cv.addEventListener('pointerdown', e => { e.preventDefault(); cv.setPointerCapture(e.pointerId); on = [pt(e)]; ink[cur].push(on); paint(); });
   cv.addEventListener('pointermove', e => { if (!on) return; for (const x of (e.getCoalescedEvents ? e.getCoalescedEvents() : [e])) on.push(pt(x)); paint(); });
   const up = () => { on = null; }; cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
   cv.addEventListener('touchmove', e => e.preventDefault(), {passive: false}); cv.addEventListener('touchstart', e => e.preventDefault(), {passive: false});
   $$('.cells button', w).forEach((b, i) => b.onclick = () => { cur = i; paint(); });
-  $('[data-a=g]', w).onclick = e => { ghost = !ghost; e.currentTarget.textContent = ghost ? '隱藏描紅' : '顯示描紅'; paint(); };
+  const gb = $('[data-a=g]', w), lab = () => { if (compact) gb.classList.toggle('on', ghost); else gb.textContent = ghost ? '隱藏描紅' : '顯示描紅'; gb.setAttribute('aria-pressed', ghost); paint(); };
+  gb.onclick = () => { ghost = !ghost; lab(); };
   $('[data-a=c]', w).onclick = () => { ink[cur].length = 0; paint(); };
-  $('[data-a=s]', w).onclick = e => play(say, 1, e.currentTarget);
-  if (compact) { ghost = false; $('[data-a=g]', w).textContent = '顯示描紅'; }
-  return {show() { ghost = true; $('[data-a=g]', w).textContent = '隱藏描紅'; paint(); }};
+  if (!compact) $('[data-a=s]', w).onclick = e => play(say, 1, e.currentTarget);
+  else { ghost = false; gb.textContent = '描紅'; gb.classList.remove('sm'); const cb = $('[data-a=c]', w); cb.textContent = '清空'; cb.classList.remove('sm'); compact.append(gb, cb); $('.row', w).remove(); lab(); }
+  return {show() { ghost = true; lab(); }};
 }
 
 
@@ -395,11 +404,14 @@ const view = $('#view'); let page = '';
 function paintTheme(p) { const m = T.mascots[T.pages[p]]; const r = D.documentElement.style; r.setProperty('--c', m.color); r.setProperty('--deep', m.deep); r.setProperty('--soft', m.soft); const t = $('meta[name=theme-color]'); if (t) t.content = m.soft; }
 function tabs() { const n = dueIds(today(), true).length; $('#tabs').innerHTML = MODS.map(m => `<button data-p="${m[0]}"${m[0] === page ? ' aria-current="page"' : ''}>${m[1]}${m[0] === 'review' && n ? `<span class="n">${n > 99 ? '99+' : n}</span>` : ''}</button>`).join(''); }
 $('#tabs').onclick = e => { const b = e.target.closest('button'); if (b) nav(b.dataset.p); };
-function nav(p) { if (location.hash === '#' + p) route(); else location.hash = p; }
+let into = 0;
+function nav(p) { if (location.hash === '#' + p) route(); else if (p === page && location.hash.includes('/')) up(p); else location.hash = p; }
+function enter(p) { into = 1; location.hash = p; }
+function up(p) { if (into) { into = 0; history.back(); } else location.replace('#' + p); }
 async function route() {
-  const p = location.hash.slice(1); page = NAME[p] ? p : 'home'; stop(); stopRec(); closeSheet(); fxId++; $('#fx').className = ''; $('#fx').innerHTML = '';
+  const [p, sub] = location.hash.slice(1).split('/'); page = NAME[p] ? p : 'home'; if (!sub) into = 0; stop(); stopRec(); closeSheet(1); fxId++; $('#fx').className = ''; $('#fx').innerHTML = '';
   paintTheme(page); tabs(); view.replaceChildren();
-  try { await ({home, fun, game, review}[page] || (() => learn(page)))(); }
+  try { await ({home, fun, game, review}[page] || (() => learn(page)))(sub); }
   catch (e) { console.error(e); view.innerHTML = `<div class="clr">${masc(T.pages[page])}<div class="zh">內容載入失敗，請檢查網路</div><button class="btn pri">再試一次</button></div>`; $('.btn', view).onclick = route; }
 }
 function head(p, title, done, total, onTitle) {
@@ -415,7 +427,7 @@ function home() {
   view.innerHTML = `<div class="stat"><span class="pill ok">今日已打卡 ✓</span><span class="pill">累計 <b>${nd}</b> 天</span></div><div class="hero">${masc(T.main)}</div><div class="mods">${MODS.slice(1).map(([k, , nm]) => {
     const t = LEARN.includes(k) ? window.TOTAL[k] + released(k) : 0, c = cnt[k] || 0, m = T.pages[k], w = newToday(k);
     const sub = t ? `${c}/${t}` : k === 'game' ? `${lv.length} 關　${lv.reduce((a, x) => a + x.s, 0)} 星` : k === 'review' ? `今天 ${due} 張` : '歌曲 動畫 韓劇';
-    return `<button class="mod" data-p="${k}" style="--p:${t ? c / t : 0};--mc:${T.mascots[m].color};--md:${T.mascots[m].deep}"><img src="mascots/${m}s.webp" alt=""><span><b>${nm}</b><small>${sub}</small></span>${w ? `<i class="new" style="font-style:normal">新 +${w}</i>` : ''}</button>`;
+    return `<button class="mod" data-p="${k}" style="--p:${t ? c / t : 0};--mc:${T.mascots[m].color};--md:${T.mascots[m].deep}"><img src="mascots/${m}s.webp" alt=""><span><b>${nm}</b><small>${sub}</small></span>${w ? `<i class="new">新 +${w}</i>` : k === 'review' && due ? '<i class="new go">先複習</i>' : ''}</button>`;
   }).join('')}</div><div class="home-foot"><button class="btn sm" data-a="save">${IC.save}存檔</button><button class="btn sm" data-a="add">${IC.plus}加到桌面</button></div>`;
   $$('.mod', view).forEach(b => b.onclick = () => nav(b.dataset.p));
   $('[data-a=save]', view).onclick = saveSheet; $('[data-a=add]', view).onclick = addSheet;
@@ -464,13 +476,13 @@ function firm(mod, m, ch, ss, box, H, put) {
     const ok = Object.values(ss.cr).filter(Boolean).length, first = !S.chap[mod + ':' + ch.key]; S.chap[mod + ':' + ch.key] = {t: Date.now()}; put();
     const nx = m.ch.slice(m.ch.indexOf(ch) + 1).find(c => !S.chap[mod + ':' + c.key]) || m.ch.find(c => !S.chap[mod + ':' + c.key]);
     box.innerHTML = `<div class="card"><div class="clr">${masc(T.pages[mod])}<div class="zh"><b>${esc(ch.nm)}</b> 學完了</div><div class="say"><span class="pill ok">記住 <b>${ok}</b></span><span class="pill">還沒記住 <b>${n - ok}</b></span></div><div class="nt">明天會出現在複習裡</div><div class="col" style="width:80%">${nx ? `<button class="btn pri" data-a="n">下一章：${esc(nx.nm)}</button>` : ''}<button class="btn" data-a="r">這一章再學一次</button></div></div></div>`;
-    H.set(n, n); if (first) fx(true, T.pages[mod], '完成一章', 2200);
+    H.set(n, n); if (first) fx(true, T.pages[mod], '完成一章', 2200, 1);
     if (nx) $('[data-a=n]', box).onclick = () => learn(mod, nx.key); $('[data-a=r]', box).onclick = () => learn(mod, ch.key, true); return;
   }
   const o = ch.items[ss.c], say = mod === 'grammar' ? o.say : mainSay(mod, o), write = mod === 'hangul' || mod === 'word' || mod === 'sound', ans = mod === 'hangul' ? o.ro : o.zh;
   H.set(ss.c, n); $('.ttl b span', H).textContent = ch.nm + ' 鞏固';
-  box.innerHTML = `<div class="card"><div class="pane"><div class="say"><button class="btn pri" data-play="${esc(say)}">${IC.spk}聽讀音</button><button class="btn" data-slow="${esc(say)}">慢速</button></div><form class="ans"><input autocomplete="off" autocapitalize="off" placeholder="${mod === 'hangul' ? '寫出羅馬音' : '寫出中文意思'}" aria-label="${mod === 'hangul' ? '羅馬音' : '中文意思'}"><button class="btn">對答案</button></form><div class="res"></div></div></div><div class="navr"><button class="btn no" data-r="0">還沒記住</button><button class="btn ok" data-r="1">記住了</button></div>`;
-  const P = $('.pane', box), R = $('.res', box); const pd = write ? pad(P, o.ko, say, true) : null; if (!write) { R.classList.add('tall'); R.innerHTML = masc(T.pages[mod]); }
+  box.innerHTML = `<div class="card"><div class="pane"><div class="say tools"><button class="btn pri" data-play="${esc(say)}">${IC.spk}聽讀音</button><button class="btn" data-slow="${esc(say)}">慢速</button></div><form class="ans"><input autocomplete="off" autocapitalize="off" placeholder="${mod === 'hangul' ? '寫出羅馬音' : '寫出中文意思'}" aria-label="${mod === 'hangul' ? '羅馬音' : '中文意思'}"><button class="btn">對答案</button></form><div class="res"></div></div></div><div class="navr"><button class="btn no" data-r="0">還沒記住</button><button class="btn ok" data-r="1">記住了</button></div>`;
+  const P = $('.pane', box), R = $('.res', box); const pd = write ? pad(P, o.ko, say, $('.say', P)) : null; if (!write) { R.classList.add('tall'); R.innerHTML = masc(T.pages[mod]); }
   const norm = s => s.toLowerCase().replace(/（.*?）|\(.*?\)|[\s。，！？…,.!?]/g, ''), parts = s => norm(s.replace(/[、／/]/g, '|')).split('|').filter(Boolean);
   const open = () => { R.innerHTML = `${write ? '' : masc(T.pages[mod])}<b>${esc(o.ko)}</b><span>${esc(ans)}</span>`; if (pd) pd.show(); };
   $('form', box).onsubmit = e => { e.preventDefault(); const i = $('input', box); i.blur(); const v = norm(i.value); open(); if (v) { const y = parts(ans).some(p => p === v || (v.length > 1 && (p.includes(v) || v.includes(p)))); $('b', R).insertAdjacentHTML('afterend', y ? '<span style="color:#256b40">寫對了 ✓</span>' : ''); if (y) hop($('.masc', H)); } };
@@ -490,7 +502,7 @@ async function review() {
     const q = ids.filter(i => ms[MOD_OF[i[0]]].by[i]).map(i => [i, -1]), total = q.length; let i = 0; if (!total) return;
     const h = head('review', '複習', 0, total), cb = el('<div style="flex:1;min-height:0;display:flex"></div>');
     const got = () => new Set(q.filter(e => e[1] === 1).map(e => e[0])).size;
-    const go = dd => { stop(); stopRec(); if (dd < 0) { if (!i) return toast('已經是第一張'); i--; } else if (q[i][1] < 0) return toast('先選一個答案'); else if (i < q.length - 1) i++; else { fx(true, T.pages.review, '複習完成', 2000); return review(); } show(dd); };
+    const go = dd => { stop(); stopRec(); if (dd < 0) { if (!i) return toast('已經是第一張'); i--; } else if (q[i][1] < 0) return toast('先選一個答案'); else if (i < q.length - 1) i++; else { fx(true, T.pages.review, '複習完成', 2000, 1); return review(); } show(dd); };
     const show = dd => { const e = q[i], mod = MOD_OF[e[0][0]], o = ms[mod].by[e[0]]; cardView(cb, mod, ms[mod], o, e, {dir: dd, go, rev: S.cards[o.id].s >= 1 && mod !== 'sound' && mod !== 'grammar', seed: 'r' + d + i, mid: T.pages[mod], answer(ok) { grade(o.id, ok); if (!ok) q.splice(Math.min(i + 4, q.length), 0, [o.id, -1]); save(); h.set(got(), total); tabs(); }}); };
     view.replaceChildren(h, cb, navRow(go)); show(0);
   };
@@ -498,15 +510,16 @@ async function review() {
 
 
 const FUN = [['songs', '喜歡的歌'], ['cartoon', '動畫片'], ['drama', '韓劇']];
-function fun() {
+function fun(sub) {
+  if (FUN.some(f => f[0] === sub)) return funDeck(sub);
   const ms = [T.pages.fun, ...Object.keys(T.mascots).filter(x => x !== T.pages.fun && x !== T.main)];
   view.innerHTML = `<div class="gates">${FUN.map(([k, n], i) => `<button class="gate" data-k="${k}" style="--mc:${T.mascots[ms[i]].color}">${masc(ms[i])}${n}</button>`).join('')}</div>`;
-  $$('.gate', view).forEach(b => b.onclick = () => funDeck(b.dataset.k));
+  $$('.gate', view).forEach(b => b.onclick = () => enter('fun/' + b.dataset.k));
 }
 async function funDeck(k) {
   const list = (await load('fun'))[k]; if (page !== 'fun') return; const song = k === 'songs', kind = song ? 'song' : 'scene'; let i = Math.min(S.last['fun.' + k] || 0, list.length - 1);
   const res = {}, done = () => list.filter(o => S.fun[o.id]).length, nm = FUN.find(f => f[0] === k)[1], to = n => { const d = n - i; i = n; stop(); stopRec(); S.last['fun.' + k] = i; save(); show(d); };
-  const H = head('fun', nm, done(), list.length, song ? () => songSheet(list, i, to) : fun), cb = el('<div style="flex:1;min-height:0;display:flex"></div>');
+  const H = head('fun', nm, done(), list.length, song ? () => songSheet(list, i, to) : () => up('fun')), cb = el('<div style="flex:1;min-height:0;display:flex"></div>');
   const go = d => i + d < 0 ? toast('已經是第一張') : i + d >= list.length ? toast('已經是最後一張') : to(i + d);
   const quiz = o => {
     const r = rnd(o.id), l = o.items[qi(o)];
@@ -532,20 +545,21 @@ function songSheet(list, i, to) {
 }
 
 
-async function game() {
+async function game(sub) {
   const m = await load('word'); if (page !== 'game') return;
   const W = m.ch.filter(c => !c.dy).flatMap(c => c.items), N = Math.ceil(W.length / 6); let cur = 1; while (cur <= N && S.game[cur]) cur++; cur = Math.min(cur, N);
+  if (+sub === cur || S.game[sub]) return level(+sub, W, N);
   const gap = 92, HH = N * gap + 190, X = i => 50 + Math.sin(i * 1.25) * 27, Y = i => HH - 105 - (i - 1) * gap;
   let br = ''; for (let i = 1; i <= N; i++) { const x = X(i), y = Y(i); br += `<path d="M50 ${y + 46}Q${(50 + x) / 2} ${y + 40} ${x} ${y + 8}" stroke="#a87f5c" stroke-width="7" fill="none" vector-effect="non-scaling-stroke" stroke-linecap="round"/>`; const s = x > 50 ? -1 : 1; br += `<ellipse cx="${50 + s * 12}" cy="${y + 6}" rx="7" ry="13" fill="#bfe0a6" transform="rotate(${s * 24} ${50 + s * 12} ${y + 6})"/>`; }
   const t = el(`<div class="tree"><div class="trunk" style="height:${HH}px"><svg viewBox="0 0 100 ${HH}" preserveAspectRatio="none" aria-hidden="true"><path d="M50 ${HH}V40" stroke="#a87f5c" stroke-width="20" vector-effect="non-scaling-stroke" stroke-linecap="round"/><path d="M0 ${HH - 14}H100V${HH}H0Z" fill="#bfe0a6"/>${br}</svg>${Array.from({length: N}, (_, k) => k + 1).map(i => { const r = S.game[i]; return `<button class="node ${r ? 'done' : i === cur ? 'cur' : 'lock'}" style="left:${X(i)}%;top:${Y(i)}px" data-n="${i}"${r || i === cur ? '' : ' disabled'} aria-label="第 ${i} 關">${i}${r ? `<em>${'★'.repeat(r.s)}${'☆'.repeat(3 - r.s)}</em>` : ''}</button>`; }).join('')}</div></div>`);
   const b = el('<button class="btn pri goto">回到當前關</button>'); view.replaceChildren(t, b);
   const center = s => t.scrollTo({top: Y(cur) - t.clientHeight / 2, behavior: s}); center('auto'); b.onclick = () => center('smooth');
-  t.onclick = e => { const n = e.target.closest('.node'); if (n) level(+n.dataset.n, W, N); };
+  t.onclick = e => { const n = e.target.closest('.node'); if (n) enter('game/' + n.dataset.n); };
 }
 function level(n, W, N) {
   const ws = W.slice((n - 1) * 6, n * 6), tiles = shuf(ws.flatMap(o => [[o, 1], [o, 0]]), Math.random); let sel = -1, sc = 0, bad = 0, combo = 0, left = ws.length, lock = false;
   view.innerHTML = `<div class="ghead"><button class="ic" aria-label="離開">${IC.x}</button><b>第 ${n} 關</b><span class="pill"><b class="pt">0</b> 分</span></div><div class="board">${tiles.map(([o, k]) => `<button class="tile ${k ? 'k' : ''}">${esc(k ? o.ko : o.zh)}</button>`).join('')}</div>`;
-  $('.ic', view).onclick = () => { stop(); game(); }; const B = $$('.tile', view);
+  $('.ic', view).onclick = () => up('game'); const B = $$('.tile', view);
   B.forEach((b, i) => b.onclick = async () => {
     const [o, k] = tiles[i]; play(o.ko); if (b.classList.contains('gone') || lock || sel === i) return;
     if (sel < 0) { sel = i; b.classList.add('on'); return; }
@@ -567,15 +581,16 @@ function summary(n, ws, W, N, s, sc, id) {
   const go = d => { if (i + d < 0) return; if (i + d > ws.length) return toast('已經是最後一張'); i += d; show(d); };
   const show = d => {
     const c = el(`<section class="card ${d > 0 ? 'inR' : d < 0 ? 'inL' : ''}"></section>`); cb.replaceChildren(c); swipe(c, go);
-    if (!i) { c.innerHTML = `<div class="clr">${masc(id)}<div class="stars" aria-label="${s} 顆星">${'★'.repeat(s)}${'☆'.repeat(3 - s)}</div><div class="zh"><b style="font-size:40px">${sc}</b> 分</div><div class="row">${n < N ? '<button class="btn pri" data-a="n">下一關</button>' : ''}<button class="btn" data-a="r">再玩一次</button><button class="btn" data-a="t">回到大樹</button></div><div class="nt">往左滑，看這一關的詞</div></div>`; c.onclick = e => { const a = e.target.closest('[data-a]'); if (!a) return; stop(); ({n: () => level(n + 1, W, N), r: () => level(n, W, N), t: game})[a.dataset.a](); }; return; }
+    if (!i) { c.innerHTML = `<div class="clr">${masc(id)}<div class="stars" aria-label="${s} 顆星">${'★'.repeat(s)}${'☆'.repeat(3 - s)}</div><div class="zh"><b style="font-size:40px">${sc}</b> 分</div><div class="row">${n < N ? '<button class="btn pri" data-a="n">下一關</button>' : ''}<button class="btn" data-a="r">再玩一次</button><button class="btn" data-a="t">回到大樹</button></div><div class="nt">往左滑，看這一關的詞</div></div>`; c.onclick = e => { const a = e.target.closest('[data-a]'); if (!a) return; stop(); ({n: () => location.replace('#game/' + (n + 1)), r: () => level(n, W, N), t: () => up('game')})[a.dataset.a](); }; return; }
     const o = ws[i - 1]; c.innerHTML = `<div class="clr">${masc(L[(k0 + i) % L.length])}<div class="wd" style="font-size:50px">${esc(o.ko)}${o.pr ? `<span class="pr">[${esc(o.pr)}]</span>` : ''}</div><div class="zh">${esc(o.zh)}</div><div class="say">${spk(o.ko)}${slw(o.ko)}</div><div style="width:100%;text-align:left">${exbox(o.ex, o.exz)}</div></div>`; play(o.ko);
   };
   view.replaceChildren(cb, navRow(go)); show(0);
 }
 
 
-function sheet(html, bind) { const s = $('#sheet'); s.innerHTML = `<div class="sh-in" role="dialog" aria-modal="true">${html}</div>`; s.hidden = false; const x = $('[data-x]', s); if (x) x.onclick = closeSheet; s.onclick = e => { if (e.target === s) closeSheet(); }; bind && bind(s); }
-function closeSheet() { const s = $('#sheet'); s.hidden = true; s.innerHTML = ''; }
+function sheet(html, bind) { const s = $('#sheet'); if (s.hidden) history.pushState({sheet: 1}, ''); s.innerHTML = `<div class="sh-in" role="dialog" aria-modal="true">${html}</div>`; s.hidden = false; const x = $('[data-x]', s); if (x) x.onclick = closeSheet; s.onclick = e => { if (e.target === s) closeSheet(); }; bind && bind(s); }
+function closeSheet(gone) { const s = $('#sheet'); if (s.hidden) return; s.hidden = true; s.innerHTML = ''; if (gone !== 1 && history.state && history.state.sheet) history.back(); }
+addEventListener('popstate', () => closeSheet(1));
 const WARN = '進度只存在這台裝置的瀏覽器裡。刪掉桌面圖標、清除瀏覽器資料，進度就會不見。換手機或清理之前，請先匯出存檔。';
 function saveSheet() {
   sheet(`<h2>存檔<button class="ic" data-x aria-label="關閉">${IC.x}</button></h2><p class="tip">${WARN}</p><div class="col"><button class="btn pri" data-a="out">匯出存檔</button><button class="btn" data-a="in">匯入存檔</button></div><input type="file" accept=".json,application/json,text/plain" hidden>`, s => {
